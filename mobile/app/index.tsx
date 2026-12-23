@@ -36,6 +36,7 @@ function sourceLabel(provider?: string) {
     case "fedex": return "FedEx direct";
     case "usps": return "USPS direct";
     case "17track": return "17TRACK";
+    case "trackingmore": return "TrackingMore";
     case "mock": return "Demo data";
     default: return null;
   }

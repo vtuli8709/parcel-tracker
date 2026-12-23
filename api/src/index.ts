@@ -141,6 +141,18 @@ function initDb() {
     )
   `);
 
+  // Per-provider tracking credentials added from the app (override .env values)
+  run(`
+    CREATE TABLE IF NOT EXISTS ProviderCredential (
+      provider TEXT PRIMARY KEY,
+      apiKey TEXT,
+      clientId TEXT,
+      clientSecret TEXT,
+      enabled INTEGER DEFAULT 1,
+      updatedAt TEXT DEFAULT (datetime('now'))
+    )
+  `);
+
   // Package checks table
   run(`
     CREATE TABLE IF NOT EXISTS PackageCheck (
@@ -413,6 +425,68 @@ async function main() {
       db.prepare("DELETE FROM TrackingEvent WHERE packageId = ?").run(pkgId);
       db.prepare("DELETE FROM Package WHERE id = ? AND userId = ?").run(pkgId, userId);
       return { success: true };
+    },
+  });
+
+  // --- Tracking sources: users connect their own API keys from the app ---
+  function maskKey(v?: string | null) {
+    if (!v) return null;
+    const s = String(v);
+    return s.length <= 4 ? "••••" : "••••" + s.slice(-4);
+  }
+
+  function sourceSummary(provider: string) {
+    const c = resolveCredential(provider);
+    return {
+      provider,
+      configured: !!(c.apiKey || (c.clientId && c.clientSecret)),
+      enabled: !!c.enabled,
+      origin: c.origin, // "app" = added in the app, "server" = from .env, null = not configured
+      masked: maskKey(c.apiKey || c.clientId),
+    };
+  }
+
+  fastify.get("/v1/tracking-sources", {
+    preHandler: [requireAuth],
+    handler: async () => TRACKING_PROVIDERS.map((p) => sourceSummary(p)),
+  });
+
+  fastify.put("/v1/tracking-sources/:provider", {
+    preHandler: [requireAuth],
+    handler: async (request, reply) => {
+      const provider = String((request.params as any).provider || "").toLowerCase();
+      if (!(TRACKING_PROVIDERS as readonly string[]).includes(provider)) return reply.code(400).send({ error: "unknown provider" });
+      const body = ((request.body as any) || {}) as any;
+      const existing = dbCredential(provider) || {};
+      const pick = (k: string) => (body[k] != null ? String(body[k]).trim() : existing[k] || null);
+      const apiKey = pick("apiKey");
+      const clientId = pick("clientId");
+      const clientSecret = pick("clientSecret");
+      const enabled = body.enabled === undefined ? (existing.enabled ?? 1) : (body.enabled ? 1 : 0);
+
+      if ((provider === "fedex" || provider === "usps") && (!clientId || !clientSecret)) {
+        return reply.code(400).send({ error: "clientId and clientSecret are both required" });
+      }
+      if ((provider === "17track" || provider === "trackingmore") && !apiKey) {
+        return reply.code(400).send({ error: "apiKey is required" });
+      }
+
+      db.prepare(`INSERT INTO ProviderCredential (provider, apiKey, clientId, clientSecret, enabled, updatedAt)
+        VALUES (?, ?, ?, ?, ?, datetime('now'))
+        ON CONFLICT(provider) DO UPDATE SET apiKey=excluded.apiKey, clientId=excluded.clientId, clientSecret=excluded.clientSecret, enabled=excluded.enabled, updatedAt=excluded.updatedAt`)
+        .run(provider, apiKey, clientId, clientSecret, enabled);
+
+      return sourceSummary(provider);
+    },
+  });
+
+  fastify.delete("/v1/tracking-sources/:provider", {
+    preHandler: [requireAuth],
+    handler: async (request, reply) => {
+      const provider = String((request.params as any).provider || "").toLowerCase();
+      if (!(TRACKING_PROVIDERS as readonly string[]).includes(provider)) return reply.code(400).send({ error: "unknown provider" });
+      db.prepare("DELETE FROM ProviderCredential WHERE provider = ?").run(provider);
+      return sourceSummary(provider);
     },
   });
 
@@ -711,6 +785,38 @@ async function main() {
     return false;
   }
 
+  // --- Tracking source credentials: values added in the app override .env ---
+  const TRACKING_PROVIDERS = ["17track", "trackingmore", "fedex", "usps"] as const;
+
+  function envCredential(provider: string) {
+    switch (provider) {
+      case "17track": return { apiKey: process.env.TRACKING_API_KEY || process.env["17TRACK_TOKEN"] || "" };
+      case "trackingmore": return { apiKey: process.env.TRACKINGMORE_API_KEY || "" };
+      case "fedex": return { clientId: process.env.FEDEX_CLIENT_ID || "", clientSecret: process.env.FEDEX_CLIENT_SECRET || "" };
+      case "usps": return { clientId: process.env.USPS_CLIENT_ID || "", clientSecret: process.env.USPS_CLIENT_SECRET || "" };
+      default: return {} as any;
+    }
+  }
+
+  function dbCredential(provider: string): any {
+    try {
+      return get(db.prepare("SELECT * FROM ProviderCredential WHERE provider = ?"), provider);
+    } catch { return null; }
+  }
+
+  function resolveCredential(provider: string) {
+    const row = dbCredential(provider);
+    if (row) {
+      const apiKey = row.apiKey || "";
+      const clientId = row.clientId || "";
+      const clientSecret = row.clientSecret || "";
+      return { apiKey, clientId, clientSecret, enabled: row.enabled !== 0, origin: "app" as "app" | "server" | null };
+    }
+    const env = envCredential(provider) as any;
+    const configured = !!(env.apiKey || (env.clientId && env.clientSecret));
+    return { apiKey: env.apiKey || "", clientId: env.clientId || "", clientSecret: env.clientSecret || "", enabled: configured, origin: configured ? ("server" as const) : null };
+  }
+
   // --- Internal: fetch tracking and update package ---
   async function fetchTrackingAndUpdate(pkgId: string) {
     const pkgStmt = db.prepare("SELECT * FROM Package WHERE id = ?");
@@ -739,7 +845,8 @@ async function main() {
       }
     }
 
-    if (!events.length && isFedex && process.env.FEDEX_CLIENT_ID && process.env.FEDEX_CLIENT_SECRET) {
+    const fedexCred = resolveCredential("fedex");
+    if (!events.length && isFedex && fedexCred.enabled && fedexCred.clientId && fedexCred.clientSecret) {
       try {
         const res = await fetchFedexTracking(trackingNum);
         events = res.events || [];
@@ -751,7 +858,8 @@ async function main() {
       }
     }
 
-    if (!events.length && isUsps && process.env.USPS_CLIENT_ID && process.env.USPS_CLIENT_SECRET) {
+    const uspsCred = resolveCredential("usps");
+    if (!events.length && isUsps && uspsCred.enabled && uspsCred.clientId && uspsCred.clientSecret) {
       try {
         const res = await fetchUspsTracking(trackingNum);
         events = res.events || [];
@@ -763,22 +871,32 @@ async function main() {
       }
     }
 
-    if (source !== "ups" && source !== "fedex" && source !== "usps") {
-      const key = process.env.TRACKING_API_KEY || process.env["17TRACK_TOKEN"] || "";
-      if (key) {
-        try {
-          const res = await fetch17TrackEvents(trackingNum, key, { carrierName: pkg.carrierName, carrierCode: pkg.carrierCode });
-          events = res.events || [];
+    // Aggregators: tried one by one, in order, until one returns events.
+    type Aggregator = { name: string; fetch: (tn: string, hint: { carrierName?: string; carrierCode?: string }) => Promise<{ events: any[]; meta: any }> };
+    const aggregators: Aggregator[] = [];
+    const c17 = resolveCredential("17track");
+    if (c17.enabled && c17.apiKey) aggregators.push({ name: "17track", fetch: (tn, hint) => fetch17TrackEvents(tn, c17.apiKey, hint) });
+    const cTm = resolveCredential("trackingmore");
+    if (cTm.enabled && cTm.apiKey) aggregators.push({ name: "trackingmore", fetch: (tn, hint) => fetchTrackingMoreEvents(tn, cTm.apiKey, hint) });
+    // To add another aggregator (e.g. Ship24), implement a fetchX function and push it here.
+
+    for (const agg of aggregators) {
+      if (events.length) break;
+      try {
+        const res = await agg.fetch(trackingNum, { carrierName: pkg.carrierName, carrierCode: pkg.carrierCode });
+        if ((res.events || []).length) {
+          events = res.events;
           meta = res.meta || {};
-          source = "17track";
-        } catch (e) {
-          console.error("17track fetch failed", e);
-          events = [];
+          source = agg.name;
+          console.log(`[track] ${trackingNum} via ${agg.name}: ${events.length} events`);
         }
-      } else if (!events.length) {
-        events = generateMockEvents(trackingNum);
-        source = "mock";
+      } catch (e) {
+        console.error(`${agg.name} fetch failed`, e);
       }
+    }
+    if (!events.length && aggregators.length === 0) {
+      events = generateMockEvents(trackingNum);
+      source = "mock";
     }
 
     for (const ev of events) {
@@ -1132,8 +1250,9 @@ async function main() {
   async function getFedexToken(base = "https://apis.fedex.com"): Promise<string> {
     const now = Date.now();
     if (fedexTokenCache && fedexTokenCache.exp > now + 60_000 && (fedexTokenCache as any).base === base) return fedexTokenCache.token;
-    const id = process.env.FEDEX_CLIENT_ID || "";
-    const secret = process.env.FEDEX_CLIENT_SECRET || "";
+    const fedexCreds = resolveCredential("fedex");
+    const id = fedexCreds.clientId;
+    const secret = fedexCreds.clientSecret;
     if (!id || !secret) throw new Error("FedEx credentials missing");
     const res = await fetch(`${base}/oauth/token`, {
       method: "POST",
@@ -1210,8 +1329,9 @@ async function main() {
   async function getUspsToken(): Promise<string> {
     const now = Date.now();
     if (uspsTokenCache && uspsTokenCache.exp > now + 60_000) return uspsTokenCache.token;
-    const id = process.env.USPS_CLIENT_ID || "";
-    const secret = process.env.USPS_CLIENT_SECRET || "";
+    const uspsCreds = resolveCredential("usps");
+    const id = uspsCreds.clientId;
+    const secret = uspsCreds.clientSecret;
     if (!id || !secret) throw new Error("USPS credentials missing");
     // USPS OAuth2 (developers.usps.com) - client_credentials
     const res = await fetch("https://apis.usps.com/oauth2/v3/token", {
@@ -1370,6 +1490,53 @@ async function main() {
       return true;
     });
     return { events: deduped, meta };
+  }
+
+  function carrierToCourierCode(carrierName?: string, carrierCode?: string): string | undefined {
+    const s = `${carrierCode || ""} ${carrierName || ""}`.toLowerCase();
+    if (s.includes("ups")) return "ups";
+    if (s.includes("fedex")) return "fedex";
+    if (s.includes("usps")) return "usps";
+    if (s.includes("dhl")) return "dhl";
+    if (s.includes("amazon")) return "amazon";
+    return undefined;
+  }
+
+  // TrackingMore aggregator (only used when TRACKINGMORE_API_KEY is set).
+  async function fetchTrackingMoreEvents(trackingNum: string, key: string, hint?: { carrierName?: string; carrierCode?: string }) {
+    const headers = { "Content-Type": "application/json", "Tracking-Api-Key": key };
+    const courier = carrierToCourierCode(hint?.carrierName, hint?.carrierCode);
+    try {
+      await fetch("https://api.trackingmore.com/v4/trackings/create", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tracking_number: trackingNum, ...(courier ? { courier_code: courier } : {}) }),
+      });
+    } catch (e) {
+      // already registered / ignore
+    }
+    const res = await fetch(`https://api.trackingmore.com/v4/trackings/get?tracking_numbers=${encodeURIComponent(trackingNum)}`, { headers });
+    const json: any = await res.json().catch(() => ({}));
+    const rows = Array.isArray(json?.data) ? json.data : json?.data ? [json.data] : [];
+    const row = rows[0];
+    if (!row) return { events: [], meta: {} };
+    const infos = [...(row?.origin_info?.trackinfo || []), ...(row?.destination_info?.trackinfo || [])];
+    const events = infos.map((ev: any) => {
+      const text = cleanUpsText(ev?.Details || ev?.StatusDescription || "Tracking update");
+      const when = ev?.Date || new Date().toISOString();
+      const mapped = map17TrackStatus(String(row?.status || ev?.StatusDescription || text));
+      return {
+        occurredAt: new Date(when).toISOString(),
+        carrierStatusCode: ev?.checkpoint_status || null,
+        carrierStatusText: text,
+        location: ev?.Location || null,
+        normalizedStatus: mapped.normalized === "unknown" ? mapUpsTextStatus(text) : mapped.normalized,
+        provider: "trackingmore",
+        raw: ev,
+      };
+    }).filter((e: any) => !Number.isNaN(new Date(e.occurredAt).getTime()));
+    const meta: any = { carrierName: row?.courier_code ? String(row.courier_code).toUpperCase() : hint?.carrierName, carrierCode: row?.courier_code || hint?.carrierCode };
+    return { events, meta };
   }
 
   function computeNextCheck(status: string) {

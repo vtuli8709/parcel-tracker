@@ -98,4 +98,17 @@ export async function importTrackingText(text: string) {
   return request("/v1/import/text", { method: "POST", body: JSON.stringify({ text }) });
 }
 
+export async function getTrackingSources() {
+  const data = await request("/v1/tracking-sources");
+  return Array.isArray(data) ? data : [];
+}
+
+export async function saveTrackingSource(provider: string, data: { apiKey?: string; clientId?: string; clientSecret?: string }) {
+  return request(`/v1/tracking-sources/${provider}`, { method: "PUT", body: JSON.stringify(data) });
+}
+
+export async function removeTrackingSource(provider: string) {
+  return request(`/v1/tracking-sources/${provider}`, { method: "DELETE" });
+}
+
 export { DEFAULT_API_BASE, TOKEN };

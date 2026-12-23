@@ -67,10 +67,19 @@ Scan the QR code with **Expo Go**, or press `a` for an Android emulator / `w` fo
 For each package the server tries, in order:
 
 1. **UPS** - direct UPS tracking feed (same data as ups.com)
-2. **FedEx** - official Track API (only if `FEDEX_CLIENT_ID`/`FEDEX_CLIENT_SECRET` are set - production keys require a FedEx shipping account)
-3. **USPS** - official API (only if `USPS_CLIENT_ID`/`USPS_CLIENT_SECRET` are set - requires a USPS business account)
-4. **17TRACK** - aggregator fallback for all carriers (`TRACKING_API_KEY`)
-5. **Mock data** - only if nothing is configured
+2. **FedEx** - official Track API (only if FedEx keys are configured - production keys require a FedEx shipping account)
+3. **USPS** - official API (only if USPS keys are configured - requires a USPS business account)
+4. **17TRACK** - aggregator fallback for all carriers
+5. **TrackingMore** - optional second aggregator
+6. **Mock data** - only if nothing is configured
+
+Aggregators are tried one by one in order until one returns events.
+
+### Connect your own tracking keys
+
+You don't have to edit `.env` - open the app's **Settings → Tracking sources** and add your own keys (17TRACK, TrackingMore, FedEx, USPS). Keys added in the app are stored in your local database and override `.env` values. UPS direct is built in and needs no key.
+
+The app shows which source each package used ("UPS direct", "FedEx direct", "17TRACK", "TrackingMore") plus when it was last checked.
 
 The app shows which source each package used ("UPS direct", "FedEx direct", "17TRACK") plus when it was last checked.
 

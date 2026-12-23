@@ -1,7 +1,14 @@
 import React, { useCallback, useState } from "react";
 import { View, Text, Pressable, StyleSheet, ScrollView, Alert, Linking, Switch, TextInput } from "react-native";
 import { useFocusEffect } from "expo-router";
-import { TOKEN, getNotificationPrefs, updateNotificationPrefs, getApiBase, setApiBase, resetApiBase } from "../src/api";
+import { TOKEN, getNotificationPrefs, updateNotificationPrefs, getApiBase, setApiBase, resetApiBase, getTrackingSources, saveTrackingSource, removeTrackingSource } from "../src/api";
+
+const SOURCE_META: Record<string, { name: string; hint: string; fields: Array<{ key: "apiKey" | "clientId" | "clientSecret"; label: string }> }> = {
+  "17track": { name: "17TRACK", hint: "Aggregator - one key covers many carriers", fields: [{ key: "apiKey", label: "API key" }] },
+  trackingmore: { name: "TrackingMore", hint: "Second aggregator fallback", fields: [{ key: "apiKey", label: "API key" }] },
+  fedex: { name: "FedEx direct", hint: "Official Track API - needs production keys", fields: [{ key: "clientId", label: "Client ID" }, { key: "clientSecret", label: "Client secret" }] },
+  usps: { name: "USPS direct", hint: "Official API - needs a USPS business account", fields: [{ key: "clientId", label: "Client ID" }, { key: "clientSecret", label: "Client secret" }] },
+};
 
 export default function Settings() {
   const [loading, setLoading] = useState("");
@@ -10,6 +17,10 @@ export default function Settings() {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [serverUrl, setServerUrl] = useState("");
   const [savingServer, setSavingServer] = useState(false);
+  const [sources, setSources] = useState<any[]>([]);
+  const [editingSource, setEditingSource] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [savingSource, setSavingSource] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -23,6 +34,9 @@ export default function Settings() {
     } catch {}
     try {
       setServerUrl(await getApiBase());
+    } catch {}
+    try {
+      setSources(await getTrackingSources());
     } catch {}
   }, []);
 
@@ -84,6 +98,41 @@ export default function Settings() {
     Alert.alert("Cleared", "Server URL removed. Enter your own server address to use the app.");
   }
 
+  async function saveSource(provider: string) {
+    try {
+      setSavingSource(true);
+      const res = await saveTrackingSource(provider, drafts as any);
+      if (res?.error) {
+        Alert.alert("Could not save", res.error);
+        return;
+      }
+      setEditingSource(null);
+      setDrafts({});
+      await load();
+      Alert.alert("Saved", "Tracking source updated.");
+    } catch {
+      Alert.alert("Error", "Could not save the tracking source.");
+    } finally {
+      setSavingSource(false);
+    }
+  }
+
+  async function removeSource(provider: string) {
+    Alert.alert("Remove source", "Remove the saved key for this tracking source?", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Remove", style: "destructive", onPress: async () => {
+          try {
+            await removeTrackingSource(provider);
+            await load();
+          } catch {
+            Alert.alert("Error", "Could not remove the tracking source.");
+          }
+        },
+      },
+    ]);
+  }
+
   async function togglePref(key: string) {
     if (!prefs) return;
     const next = { ...prefs, [key]: !prefs[key] };
@@ -132,6 +181,76 @@ export default function Settings() {
           <Text style={styles.btnSecondaryText}>Clear server URL</Text>
         </Pressable>
         <Text style={styles.note}>Run the Parcel Tracker server yourself (see README), then enter its address here. If the address changes, just update it - no rebuild needed.</Text>
+      </View>
+
+      <View style={styles.card}>
+        <View style={styles.sectionHeader}>
+          <View style={[styles.sectionAccent, { backgroundColor: "#0EA5E9" }]} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.section}>Tracking sources</Text>
+            <Text style={styles.meta}>Add your own API keys. They are tried in order: UPS direct, FedEx direct, USPS direct, then aggregators.</Text>
+          </View>
+        </View>
+        <View style={styles.builtInRow}>
+          <Text style={styles.builtInName}>UPS direct</Text>
+          <Text style={styles.builtInNote}>built in - no key needed</Text>
+        </View>
+        {(Array.isArray(sources) ? sources : []).map((s: any) => {
+          const meta = SOURCE_META[s.provider] || { name: s.provider, hint: "", fields: [{ key: "apiKey" as const, label: "API key" }] };
+          const active = s.configured && s.enabled;
+          return (
+            <View key={s.provider} style={styles.sourceItem}>
+              <View style={styles.sourceHead}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={styles.sourceName}>{meta.name}</Text>
+                  <Text style={styles.sourceHint}>{meta.hint}</Text>
+                </View>
+                <View style={[styles.sourceChip, active ? styles.sourceChipOn : styles.sourceChipOff]}>
+                  <Text style={[styles.sourceChipText, active ? styles.sourceChipTextOn : styles.sourceChipTextOff]}>
+                    {active ? (s.origin === "app" ? "Connected (app)" : "Connected (server)") : "Not connected"}
+                  </Text>
+                </View>
+              </View>
+              {s.masked ? <Text style={styles.sourceMasked}>Key: {s.masked}</Text> : null}
+              {editingSource === s.provider ? (
+                <View style={{ gap: 8, marginTop: 8 }}>
+                  {meta.fields.map((f) => (
+                    <TextInput
+                      key={f.key}
+                      style={styles.input}
+                      placeholder={f.label}
+                      placeholderTextColor="#8A93A1"
+                      value={drafts[f.key] || ""}
+                      onChangeText={(v) => setDrafts((d) => ({ ...d, [f.key]: v }))}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      secureTextEntry
+                    />
+                  ))}
+                  <View style={styles.row}>
+                    <Pressable style={[styles.btnSecondary, styles.sourceBtn]} onPress={() => { setEditingSource(null); setDrafts({}); }}>
+                      <Text style={styles.btnSecondaryText}>Cancel</Text>
+                    </Pressable>
+                    <Pressable style={[styles.btn, styles.sourceBtn]} onPress={() => saveSource(s.provider)} disabled={savingSource}>
+                      <Text style={styles.btnText}>{savingSource ? "Saving..." : "Save"}</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.row}>
+                  <Pressable style={[styles.btnSecondary, styles.sourceBtn]} onPress={() => { setEditingSource(s.provider); setDrafts({}); }}>
+                    <Text style={styles.btnSecondaryText}>{active ? "Change key" : "Connect"}</Text>
+                  </Pressable>
+                  {s.origin === "app" ? (
+                    <Pressable style={[styles.btnSecondary, styles.sourceBtn, styles.sourceRemove]} onPress={() => removeSource(s.provider)}>
+                      <Text style={[styles.btnSecondaryText, { color: "#C0353A" }]}>Remove</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              )}
+            </View>
+          );
+        })}
       </View>
 
       <View style={styles.card}>
@@ -199,19 +318,6 @@ export default function Settings() {
 
         <Text style={styles.note}>Note: real Gmail/Outlook connect needs OAuth app credentials on the server. I can help you set them up.</Text>
       </View>
-
-      <View style={styles.card}>
-        <View style={styles.sectionHeader}>
-          <View style={[styles.sectionAccent, { backgroundColor: "#1F8F5F" }]} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.section}>Tracking</Text>
-            <Text style={styles.meta}>Real tracking is connected.</Text>
-          </View>
-        </View>
-        <View style={styles.trackingPill}>
-          <Text style={styles.trackingPillText}>UPS direct + 17TRACK fallback</Text>
-        </View>
-      </View>
     </ScrollView>
   );
 }
@@ -256,4 +362,21 @@ const styles = StyleSheet.create({
   input: { borderWidth: 1, borderColor: "#DCE3EE", borderRadius: 14, padding: 14, marginBottom: 10, fontSize: 15, backgroundColor: "#F9FAFC", color: "#182230" },
   trackingPill: { alignSelf: "flex-start", backgroundColor: "#EAF7F0", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: "#CFEAD9" },
   trackingPillText: { color: "#1F6F43", fontWeight: "700", fontSize: 13 },
+  builtInRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", backgroundColor: "#F7F9FC", borderRadius: 12, padding: 12, borderWidth: 1, borderColor: "#EDF1F7", marginBottom: 10 },
+  builtInName: { fontWeight: "700", color: "#182230" },
+  builtInNote: { color: "#6B7280", fontSize: 12 },
+  sourceItem: { borderTopWidth: 1, borderTopColor: "#EEF1F5", paddingTop: 12, marginTop: 2, marginBottom: 6 },
+  sourceHead: { flexDirection: "row", alignItems: "flex-start" },
+  sourceName: { fontWeight: "800", color: "#182230", fontSize: 15 },
+  sourceHint: { color: "#6B7280", fontSize: 12, marginTop: 2, lineHeight: 17 },
+  sourceMasked: { color: "#8A93A1", fontSize: 12, marginTop: 6 },
+  sourceChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1 },
+  sourceChipOn: { backgroundColor: "#E7F7EE", borderColor: "#CFEAD9" },
+  sourceChipOff: { backgroundColor: "#F3F4F6", borderColor: "#E5E7EB" },
+  sourceChipText: { fontSize: 11, fontWeight: "800" },
+  sourceChipTextOn: { color: "#1F8F5F" },
+  sourceChipTextOff: { color: "#6B7280" },
+  sourceBtn: { flex: 1, marginBottom: 0 },
+  sourceRemove: { backgroundColor: "#FFF5F5", borderColor: "#F3D6D8" },
+  row: { flexDirection: "row", gap: 10 },
 });

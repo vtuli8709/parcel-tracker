@@ -2,14 +2,14 @@
   "expo": {
     "name": "Parcel Tracker",
     "slug": "parcel-mobile",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "scheme": "parceltracker",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.vtuli.parceltracker",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#2F6FED"
