@@ -1,0 +1,14 @@
+{
+  "name": "parcel-tracker",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "pnpm --filter api dev",
+    "dev:mobile": "pnpm --filter mobile start",
+    "db:push": "pnpm --filter api exec prisma db push"
+  }
+}

@@ -1,0 +1,47 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Users
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  displayName  String?
+  plan         String   @default("free")
+  createdAt    DateTime
+  updatedAt    DateTime @updatedAt
+
+  packages     Package[]
+}
+
+// Packages (minimal - tracking number + status)
+model Package {
+  id           String   @id @default(uuid())
+  userId       String   @unique
+  trackingNumber String? @unique
+  trackingNumberNormalized String? @unique
+  carrier      String?   // e.g. ups, usps, fedex, speedx
+  status       String   // ordered | in_transit | out_for_delivery | delivered | exception | returned
+  title        String?
+  retailer     String?   // amazon, bestbuy, ebay, aliexpress
+  source       String   // manual | email
+  user         User     @relation(onDelete: Cascade, fields: [userId], references: [id])
+  trackingEvents TrackingEvent[]
+}
+
+// Tracking events (timeline)
+model TrackingEvent {
+  id           String   @id @default(uuid())
+  packageId    String
+  status       String
+  location     String?
+  occurredAt   DateTime
+  provider     String? // 17track / aftership / etc
+  raw          String? // JSON string
+  package      Package  @relation(onDelete: Cascade, fields: [packageId], references: [id])
+}
