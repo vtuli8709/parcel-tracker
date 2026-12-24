@@ -268,7 +268,7 @@ async function main() {
       );
       const events = all(eventStmt, pkgId);
 
-      return { package: { ...pkg, lastCheckedAt: toIsoUtc(pkg.lastCheckedAt), nextCheckAt: toIsoUtc(pkg.nextCheckAt), trackingUrl: trackingUrl(pkg?.carrierCode || pkg?.carrierName, pkg?.trackingNumber), events } };
+      return { package: { ...pkg, lastCheckedAt: toIsoUtc(pkg.lastCheckedAt), nextCheckAt: toIsoUtc(pkg.nextCheckAt), trackingUrl: trackingUrl(pkg?.carrierName, pkg?.trackingNumber, pkg?.carrierCode), events } };
     },
   });
 
@@ -391,14 +391,15 @@ async function main() {
     },
   });
 
-  function trackingUrl(carrier: string | null, trackingNumber: string | null) {
+  function trackingUrl(carrierName: string | null, trackingNumber: string | null, carrierCode?: string | null) {
     const n = (trackingNumber || "").trim();
-    const c = (carrier || "").toLowerCase();
+    const c = `${carrierName || ""} ${carrierCode || ""}`.toLowerCase();
     if (!n) return null;
     if (c.includes("ups") || /^1Z/i.test(n)) return "https://www.ups.com/track?tracknum=" + encodeURIComponent(n);
     if (c.includes("usps")) return "https://tools.usps.com/go/TrackConfirmAction?tLabels=" + encodeURIComponent(n);
     if (c.includes("fedex")) return "https://www.fedex.com/fedextrack/?trknbr=" + encodeURIComponent(n);
     if (c.includes("dhl")) return "https://www.dhl.com/us-en/home/tracking.html?tracking-id=" + encodeURIComponent(n);
+    if (c.includes("amazon")) return "https://track.amazon.com/tracking/" + encodeURIComponent(n);
     return "https://t.17track.net/en#nums=" + encodeURIComponent(n);
   }
 
@@ -420,7 +421,7 @@ async function main() {
       db.prepare("UPDATE Package SET title=?, isArchived=?, status=?, deliveredAt=?, updatedAt=datetime('now') WHERE id=? AND userId=?")
         .run(title, isArchived, status, deliveredAt, pkgId, userId);
       const updated = get(db.prepare("SELECT * FROM Package WHERE id=? AND userId=?"), pkgId, userId);
-      return { package: { ...updated, trackingUrl: trackingUrl(updated?.carrierCode || updated?.carrierName, updated?.trackingNumber) } };
+      return { package: { ...updated, trackingUrl: trackingUrl(updated?.carrierName, updated?.trackingNumber, updated?.carrierCode) } };
     },
   });
 
@@ -983,8 +984,8 @@ async function main() {
     return { updated: true, source, events: events.length };
   }
 
-  function trackingUrlFor(carrierName: string, tracking: string) {
-    const c = (carrierName || "").toLowerCase();
+  function trackingUrlFor(carrierName: string, tracking: string, carrierCode?: string) {
+    const c = `${carrierName || ""} ${carrierCode || ""}`.toLowerCase();
     const t = encodeURIComponent(tracking || "");
     if (!t) return null;
     if (c.includes("ups")) return `https://www.ups.com/track?tracknum=${t}`;
@@ -1004,7 +1005,7 @@ async function main() {
 
   function withTrackingUrl(pkg: any) {
     if (!pkg) return pkg;
-    return { ...pkg, trackingUrl: trackingUrlFor(pkg.carrierName || pkg.carrierCode || "", pkg.trackingNumber || "") };
+    return { ...pkg, trackingUrl: trackingUrlFor(pkg.carrierName || "", pkg.trackingNumber || "", pkg.carrierCode || "") };
   }
 
   function detectCarrier(tracking: string, carrierCodeHint?: string) {
