@@ -81,10 +81,14 @@ export default function Settings() {
       await setApiBase(trimmed);
       const base = await getApiBase();
       setServerUrl(base);
-      // quick connectivity check
-      const res = await fetch(`${base}/v1/health`);
-      const ok = res.ok;
-      Alert.alert(ok ? "Server saved" : "Server saved, but unreachable", ok ? `Connected to ${base}` : `Saved ${base}, but it did not respond. Check the URL.`);
+      // quick connectivity check (non-blocking for save)
+      try {
+        const res = await fetch(`${base}/v1/health`);
+        const ok = res.ok;
+        Alert.alert(ok ? "Server saved" : "Saved (not reachable yet)", ok ? `Connected to ${base}` : `Saved ${base}, but it did not respond right now. If the server is running, it may still work.`);
+      } catch {
+        Alert.alert("Saved (not reachable yet)", `Saved ${base}, but could not reach it right now. Make sure the server is running and the URL is correct.`);
+      }
     } catch {
       Alert.alert("Error", "Could not save the server URL.");
     } finally {

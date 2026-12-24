@@ -168,7 +168,7 @@ export default function PackageDetail() {
           <View style={styles.actions}>
             {pkg.trackingUrl ? (
               <Pressable style={styles.secondaryBtn} onPress={() => Linking.openURL(pkg.trackingUrl)}>
-                <Text style={styles.secondaryBtnText}>Open official tracking</Text>
+                <Text style={styles.secondaryBtnText}>{`Open official ${pkg.carrierName || "carrier"} tracking`}</Text>
               </Pressable>
             ) : null}
             <Pressable style={styles.primaryBtn} onPress={onRefresh} disabled={refreshing}>

@@ -173,9 +173,12 @@ try {
 }
 // Remember which source produced the latest refresh (ups/fedex/usps direct, 17track, mock).
 try {
-  run("ALTER TABLE Package ADD COLUMN trackingSource TEXT");
+  const cols = db.prepare("PRAGMA table_info(Package)").all() as any[];
+  if (!cols.some((c) => c.name === "trackingSource")) {
+    db.exec("ALTER TABLE Package ADD COLUMN trackingSource TEXT");
+  }
 } catch (e) {
-  // column already exists
+  // ignore
 }
 // Ensure default personal MVP user exists
 try {
@@ -325,8 +328,16 @@ async function main() {
       const pkg = get(pkgStmt, pkgId, userId);
       if (!pkg) return reply.code(404).send({ error: "not found" });
 
-      try { await fetchTrackingAndUpdate(pkgId); } catch (e) { console.error("refresh failed", e); }
-      return { message: "Refresh completed" };
+      try {
+        const result: any = await fetchTrackingAndUpdate(pkgId);
+        if (result && result.updated === false) {
+          return { message: "No live update", reason: result.reason || "no_live_update" };
+        }
+        return { message: "Refresh completed" };
+      } catch (e) {
+        console.error("refresh failed", e);
+        return reply.code(502).send({ error: "refresh_failed", message: "Could not refresh tracking right now." });
+      }
     },
   });
 
@@ -894,9 +905,13 @@ async function main() {
         console.error(`${agg.name} fetch failed`, e);
       }
     }
-    if (!events.length && aggregators.length === 0) {
-      events = generateMockEvents(trackingNum);
-      source = "mock";
+
+    // No fabricated/mock events. If no real source returned data, record the check and preserve last known status.
+    if (!events.length) {
+      db.prepare("UPDATE Package SET lastCheckedAt = datetime('now'), nextCheckAt = ? WHERE id = ?")
+        .run(new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString(), pkgId);
+      console.log(`[track] ${trackingNum}: no live update (source=${source}, aggregators=${aggregators.length})`);
+      return { updated: false, reason: "no_live_update", source };
     }
 
     for (const ev of events) {
@@ -965,6 +980,7 @@ async function main() {
       db.prepare("UPDATE Package SET etaAt = COALESCE(?, etaAt), carrierName = COALESCE(?, carrierName), carrierCode = COALESCE(?, carrierCode), trackingSource = COALESCE(?, trackingSource), lastCheckedAt = datetime('now'), nextCheckAt = ? WHERE id = ?")
         .run(meta.etaAt || null, meta.carrierName || null, meta.carrierCode || null, source === "none" ? null : source, new Date(Date.now() + 6*60*60*1000).toISOString(), pkgId);
     }
+    return { updated: true, source, events: events.length };
   }
 
   function trackingUrlFor(carrierName: string, tracking: string) {
